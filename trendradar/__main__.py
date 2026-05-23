@@ -23,7 +23,7 @@ from trendradar.context import AppContext
 from trendradar import __version__
 from trendradar.core import load_config, parse_multi_account_config, validate_paired_configs
 from trendradar.core.analyzer import convert_keyword_stats_to_platform_stats
-from trendradar.crawler import DataFetcher
+from trendradar.crawler import MultiBackendDataFetcher
 from trendradar.storage import convert_crawl_results_to_news_data
 from trendradar.utils.time import DEFAULT_TIMEZONE, is_within_days, calculate_days_old
 from trendradar.ai import AIAnalyzer, AIAnalysisResult
@@ -222,7 +222,7 @@ class NewsAnalyzer:
         self.update_info = None
         self.proxy_url = None
         self._setup_proxy()
-        self.data_fetcher = DataFetcher(self.proxy_url)
+        self.data_fetcher = MultiBackendDataFetcher(self.proxy_url)
 
         # 初始化存储管理器（使用 AppContext）
         self._init_storage_manager()
@@ -1042,10 +1042,10 @@ class NewsAnalyzer:
         """执行数据爬取"""
         ids = []
         for platform in self.ctx.platforms:
-            if "name" in platform:
-                ids.append((platform["id"], platform["name"]))
-            else:
-                ids.append(platform["id"])
+            pid = platform["id"]
+            pname = platform.get("name", pid)
+            pbackend = platform.get("backend", "newsnow")
+            ids.append((pid, pname, pbackend))
 
         print(
             f"配置的监控平台: {[p.get('name', p['id']) for p in self.ctx.platforms]}"

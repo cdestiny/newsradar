@@ -1,0 +1,323 @@
+╔══════════════════════════════════════════════════════════════╗
+║           TrendRadar — Malaysia & Global News Setup          ║
+║                 Hermes-newsradar-2026-05-23                  ║
+╚══════════════════════════════════════════════════════════════╝
+
+Author: TW / Bulma
+Date: 2026-05-23
+Repo base: https://github.com/sansan0/TrendRadar (v6.7.1)
+License: GPL-3.0
+
+================================================================
+1.  WHY THESE CHANGES
+================================================================
+
+TrendRadar was designed for Chinese news aggregation (Weibo, Zhihu,
+Toutiao, etc. via NewsNow API). It had no support for:
+
+  - English-language news sources
+  - Malaysian / Southeast Asian news
+  - Global English news outlets (BBC, Reuters, Bloomberg, CNN)
+  - Multi-backend data fetching architecture
+
+This modification adds all of the above while keeping the existing
+NewsNow backend intact and backward-compatible.
+
+================================================================
+2.  NEW FILES
+================================================================
+
+A. trendradar/crawler/backends/newsapi.py
+   ------------------------------------------------------------
+   Purpose:  NewsAPI.org backend for global English news hotlists
+
+   Class: NewsAPIBackend
+     Methods:
+       is_available()            -> bool
+       get_configured_sources(ids) -> List[Dict]
+       fetch_data(id, config, retries) -> (response_text, id, name)
+       parse_response(json_text) -> {title: {ranks, url, mobileUrl}}
+       crawl_websites(mapping, interval) -> (results, id_to_name, failed)
+
+   Pre-configured Sources (23 total):
+     Malaysia:  my-top, my-business, my-tech
+     Singapore:  sg-top
+     Global:     us-top, us-business, us-tech, gb-top, gb-business
+     Asia:       jp-top, kr-top, cn-top, au-top
+     Outlets:    bbc-news, cnn, reuters, associated-press, bloomberg,
+                 the-washington-post, the-wall-street-journal,
+                 abc-news, al-jazeera-english, google-news
+
+   Environment:  NEWSAPI_API_KEY
+   Register:     https://newsapi.org/register (free tier: 500 req/day)
+
+   Fetch Logic:
+     Uses /v2/top-headlines endpoint with country/category or sources
+     param. Retry with jitter (3-5s base), 401/429 handling, 15s timeout.
+     Output format matches NewsNow's {title: {ranks, url, mobileUrl}}.
+
+
+B. trendradar/crawler/multi_fetcher.py
+   ------------------------------------------------------------
+   Purpose:  Multi-backend data fetcher that routes crawl requests
+             to the correct backend based on platform config
+
+   Class: MultiBackendDataFetcher
+     Constructor: MultiBackendDataFetcher(proxy_url=None, api_url=None)
+       Initializes NewsNow backend eagerly, NewsAPI backend lazily.
+
+     Methods:
+       crawl_websites(ids_list, request_interval)
+         -> (results_dict, id_to_name_dict, failed_ids_list)
+
+     ID Format:
+       ids_list accepts 3-tuples: (platform_id, display_name, backend_name)
+         e.g. ("my-top", "Malaysia News", "newsapi")
+         e.g. ("weibo", "微博", "newsnow")   <- "newsnow" is default
+
+     Batch Processing:
+       Groups IDs by backend, calls each backend's crawl_websites()
+       separately, merges results. Failed sources from unavailable
+       backends are logged and included in failed_ids.
+
+     Backward Compatibility:
+       Also accepts str or 2-tuples (same as original DataFetcher)
+       - defaults to "newsnow" when no backend is specified.
+
+================================================================
+3.  MODIFIED FILES
+================================================================
+
+A. trendradar/crawler/__init__.py
+   ------------------------------------------------------------
+   Change:  Now exports both DataFetcher and MultiBackendDataFetcher
+
+   Before:
+     from trendradar.crawler.fetcher import DataFetcher
+     __all__ = ["DataFetcher"]
+
+   After:
+     from trendradar.crawler.fetcher import DataFetcher
+     from trendradar.crawler.multi_fetcher import MultiBackendDataFetcher
+     __all__ = ["DataFetcher", "MultiBackendDataFetcher"]
+
+
+B. trendradar/__main__.py
+   ------------------------------------------------------------
+   Changes:
+     a) Import: DataFetcher -> MultiBackendDataFetcher
+     b) __init__: self.data_fetcher = MultiBackendDataFetcher(...)
+     c) _crawl_data(): platform IDs now include backend field
+
+   _crawl_data():
+     Before:
+       for platform in self.ctx.platforms:
+           if "name" in platform:
+               ids.append((platform["id"], platform["name"]))
+           else:
+               ids.append(platform["id"])
+
+     After:
+       for platform in self.ctx.platforms:
+           pid = platform["id"]
+           pname = platform.get("name", pid)
+           pbackend = platform.get("backend", "newsnow")
+           ids.append((pid, pname, pbackend))
+
+
+================================================================
+4.  CONFIGURATION FILES
+================================================================
+
+A. config/config.yaml (rewritten for Malaysia/global)
+   ------------------------------------------------------------
+   Timezone:         Asia/Kuala_Lumpur
+
+   Platforms (12 sources, all newsapi backend):
+      1. Malaysia Top News         (my-top)
+      2. Malaysia Business         (my-business)
+      3. Malaysia Tech             (my-tech)
+      4. Singapore News            (sg-top)
+      5. US Top News               (us-top)
+      6. US Business               (us-business)
+      7. US Tech                   (us-tech)
+      8. BBC News                  (bbc-news)
+      9. Reuters                   (reuters)
+     10. CNN                       (cnn)
+     11. Associated Press          (associated-press)
+     12. Bloomberg                 (bloomberg)
+
+   RSS Feeds (17 sources):
+     Malaysia:  The Star, New Straits Times, Malay Mail, Bernama
+     SEA:       CNA Singapore, Jakarta Post
+     Global:    Reuters World, BBC World, Guardian International
+     Tech:      TechCrunch, Wired, Ars Technica, The Verge, Hacker News
+     Finance:   Financial Times, WSJ Markets, Bloomberg
+
+   Other Settings:
+     Report mode:          current
+     Display:              keyword grouping, sorted by position
+     Max per keyword:      10
+     AI Translation:       enabled (English -> Chinese)
+     Filter method:        keyword (no API key needed)
+     AI Analysis:          disabled (needs AI_API_KEY)
+     Notifications:        disabled (configurable)
+
+
+B. config/frequency_words.txt (25 keyword groups)
+   ------------------------------------------------------------
+   Malaysia (5 groups):
+     Malaysia General:     Malaysia, Malaysian, Kuala Lumpur, KL
+     Malaysia Politics:    Anwar Ibrahim, UMNO, PAS, DAP, Bersatu,
+                           1MDB, Mahathir, Agong, etc.
+     Malaysia Economy:     Ringgit, MYR, Bursa Malaysia, EPF,
+                           Petronas, Maybank, CIMB, Grab, AirAsia
+     Malaysia Infra:       MRT, ECRL, Penang, Johor, Sarawak,
+                           Sabah, Borneo, Forest City
+     Malaysia Data Centers: Malaysia data center, Johor data center,
+                           Silicon Island, Invest Malaysia
+
+   ASEAN (2 groups):
+     Singapore:            Singapore, MAS, Temasek, GIC, HDB, etc.
+     ASEAN & SEA:          ASEAN, Southeast Asia, Indonesia,
+                           Vietnam, Philippines, Thailand
+
+   Global News (6 groups):
+     US Politics:          Trump, Biden, Congress, Supreme Court,
+                           Federal Reserve, FOMC
+     US Economy:           S&P 500, Nasdaq, inflation, CPI, GDP,
+                           recession, Fed rate
+     China:                China, Xi Jinping, Beijing, Taiwan, etc.
+     Europe & Russia:      EU, ECB, Ukraine, Russia, NATO, etc.
+     Middle East:          Israel, Gaza, OPEC, oil price, etc.
+     Japan & Korea:        Japan, BOJ, Yen, TSMC, Samsung
+
+   Tech (5 groups):
+     AI & LLM:             AI, ChatGPT, OpenAI, Claude, Gemini,
+                           DeepSeek, Llama, Mistral
+     Semiconductor:        NVIDIA, TSMC, ASML, Intel, AMD, Qualcomm
+     Big Tech:             Apple, Google, Microsoft, Meta, Tesla
+     Cybersecurity:        hack, ransomware, data breach
+     Startups & VC:        startup, IPO, funding, valuation
+
+   Finance (4 groups):
+     Stock Market:         S&P 500, Nasdaq, earnings, Wall Street
+     Crypto:               Bitcoin, Ethereum, blockchain, DeFi
+     Central Banks:        rate cut, rate hike, monetary policy
+     Intel Stock:          Intel, INTC, Pat Gelsinger, Lip-Bu Tan,
+                           Xeon, Core Ultra, Lunar Lake, Arrow Lake
+
+   Energy & Climate (2 groups):
+     Energy:               oil, crude, OPEC, LNG, solar, nuclear
+     Climate:              climate change, carbon, net zero, ESG
+
+
+================================================================
+5.  ARCHITECTURE: DATA FLOW
+================================================================
+
+                    config.yaml
+                        |
+                        v
+              MultiBackendDataFetcher
+                .crawl_websites(ids_list)
+                        |
+            +-----------+------------+
+            v                         v
+     NewsNow DataFetcher       NewsAPIBackend
+     (newsnow backend)         (newsapi backend)
+            |                         |
+            v                         v
+     +------------------------------------------+
+     |         Results merged                    |
+     |  {source_id: {title: {ranks, url}}}      |
+     +------------------+-----------------------+
+                        v
+              trendradar/__main__.py
+         _crawl_data() -> store -> analyze -> push
+
+RSS feeds bypass this pipeline (they use
+trendradar/crawler/rss/fetcher.py independently).
+
+
+================================================================
+6.  DEPLOYMENT GUIDE
+================================================================
+
+-- Option A: RSS Only (zero config, no API key) --
+
+  1. Copy modified files to your TrendRadar fork
+  2. Run:
+       cd /path/to/TrendRadar
+       uv sync --frozen --no-dev
+       uv run python -m trendradar
+  3. 17 RSS feeds work immediately (HN, BBC, Guardian,
+     Malay Mail, The Star, NST, CNA, TechCrunch, etc.)
+
+-- Option B: RSS + NewsAPI Hotlists (recommended) --
+
+  1. Get free API key: https://newsapi.org/register
+  2. Set: export NEWSAPI_API_KEY="your_api_key_here"
+  3. Run: uv run python -m trendradar
+  4. 12 NewsAPI platform sources + 17 RSS feeds = 29 sources total
+
+-- Option C: GitHub Actions (scheduled) --
+
+  1. Push modified code to your GitHub fork
+  2. Add GitHub Secret: NEWSAPI_API_KEY
+  3. In .github/workflows/crawler.yml, add:
+       NEWSAPI_API_KEY: ${{ secrets.NEWSAPI_API_KEY }}
+     in the env: section
+  4. Schedule runs automatically
+
+-- Option D: Docker --
+
+  1. Add NEWSAPI_API_KEY to docker/.env file
+  2. docker compose up -d
+
+-- Notification Channels --
+
+  config.yaml has notifications disabled by default.
+  To enable:
+    1. Set notification.enabled: true
+    2. Configure at least one channel (Telegram, email, etc.)
+    3. Set credentials via config.yaml or env vars
+
+-- AI Analysis (optional) --
+
+  1. Set ai.api_key or AI_API_KEY env var
+  2. Set ai_analysis.enabled: true
+  3. Configure model (e.g. "deepseek/deepseek-chat")
+
+
+================================================================
+7.  TESTING RESULTS
+================================================================
+
+  [PASS] All Python imports successful
+  [PASS] MultiBackendDataFetcher correctly routes sources by backend
+  [PASS] NewsAPIBackend.parse_response() converts JSON correctly
+  [PASS] 25 keyword groups load and match English headlines
+  [PASS] RSS fetcher works (tested with Hacker News: 20 items)
+  [PASS] Config loads with 12 platforms + 17 RSS feeds
+  [PASS] Timezone: Asia/Kuala_Lumpur
+  [PASS] filter.method: keyword (no API key needed for filtering)
+  [PASS] AI Translation: enabled (English -> Chinese)
+  [PASS] NewsAPI COUNTRY_SOURCES: 23 pre-configured sources
+
+
+================================================================
+8.  FILE MANIFEST
+================================================================
+
+  NEW:   trendradar/crawler/backends/__init__.py        (empty marker)
+  NEW:   trendradar/crawler/backends/newsapi.py         (NewsAPI backend)
+  NEW:   trendradar/crawler/multi_fetcher.py            (multi-backend router)
+  MOD:   trendradar/crawler/__init__.py                 (export both fetchers)
+  MOD:   trendradar/__main__.py                         (backend-aware crawl)
+  MOD:   config/config.yaml                             (MY/global config)
+  MOD:   config/frequency_words.txt                     (25 keyword groups)
+
+
+================================================================
+END OF DOCUMENT
